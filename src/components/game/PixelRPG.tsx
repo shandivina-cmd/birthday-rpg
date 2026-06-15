@@ -1057,6 +1057,13 @@ function CastleLocked({ completedQuests, totalQuests, onEnter }: { completedQues
 // ==================== CELEBRATION SCENE ====================
 function CelebrationScene({ onCreditsRoll }: { onCreditsRoll: () => void }) {
   const [phase, setPhase] = useState(0);
+  const [fireworkPositions] = useState(() =>
+    Array.from({ length: 8 }, (_, i) => ({
+      left: `${10 + Math.random() * 80}%`,
+      top: `${5 + Math.random() * 30}%`,
+      delay: `${i * 0.8}s`,
+    }))
+  );
 
   useEffect(() => {
     audio.setMuted(false);
@@ -1076,14 +1083,14 @@ function CelebrationScene({ onCreditsRoll }: { onCreditsRoll: () => void }) {
       <Particles type="hearts" count={15} />
 
       {/* Fireworks */}
-      {[...Array(8)].map((_, i) => (
+      {fireworkPositions.map((pos, i) => (
         <div
           key={i}
           className="absolute animate-firework text-2xl"
           style={{
-            left: `${10 + Math.random() * 80}%`,
-            top: `${5 + Math.random() * 30}%`,
-            animationDelay: `${i * 0.8}s`,
+            left: pos.left,
+            top: pos.top,
+            animationDelay: pos.delay,
           }}
         >
           🎆
@@ -1127,7 +1134,7 @@ function CelebrationScene({ onCreditsRoll }: { onCreditsRoll: () => void }) {
               Extraordinary athlete, extraordinary person!
             </p>
             <p className="text-white text-[10px] mt-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>
-              From your friends who love you!
+              From your friend who is a genius!
             </p>
           </div>
           <button
@@ -1238,35 +1245,23 @@ function FriendMessage({ house, onClose }: { house: FriendHouse; onClose: () => 
 
 // ==================== MAIN GAME ====================
 export default function PixelRPG() {
-  // Load saved state using lazy initializer
-  const [gameState, setGameState] = useState<GameState>(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem('birthdayRPGState');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed.currentLocation !== 'intro') {
-            return parsed;
-          }
-        }
-      }
-    } catch (e) { /* no saved state */ }
-    return {
-      currentLocation: 'intro',
-      quests: INITIAL_QUESTS,
-      xp: 0,
-      coins: 0,
-      stars: 0,
-      visitedLocations: [],
-      unlockedPhotos: [],
-      openedGifts: [],
-      dialogueActive: false,
-      currentDialogue: null,
-      castleUnlocked: false,
-      celebrationComplete: false,
-      muted: true,
-    };
+  // Initialize state (no localStorage in initial render to avoid hydration mismatch)
+  const [gameState, setGameState] = useState<GameState>({
+    currentLocation: 'intro',
+    quests: INITIAL_QUESTS,
+    xp: 0,
+    coins: 0,
+    stars: 0,
+    visitedLocations: [],
+    unlockedPhotos: [],
+    openedGifts: [],
+    dialogueActive: false,
+    currentDialogue: null,
+    castleUnlocked: false,
+    celebrationComplete: false,
+    muted: true,
   });
+  const [mounted, setMounted] = useState(false);
 
   const [memoryTrees, setMemoryTrees] = useState<MemoryTree[]>(MEMORY_TREES);
   const [friendHouses, setFriendHouses] = useState<FriendHouse[]>(FRIEND_HOUSES);
@@ -1279,6 +1274,20 @@ export default function PixelRPG() {
   const [viewingFriend, setViewingFriend] = useState<FriendHouse | null>(null);
   const [showCredits, setShowCredits] = useState(false);
   const [playerPos, setPlayerPos] = useState({ x: 50, y: 80 });
+
+  // Load saved state on mount (after hydration to avoid mismatch)
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('birthdayRPGState');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.currentLocation !== 'intro') {
+          // eslint-disable-next-line react-hooks/set-state-in-effect
+          setGameState(parsed);
+        }
+      }
+    } catch (e) { /* no saved state */ }
+  }, []);
 
   // Save state
   const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
