@@ -1,0 +1,1635 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect, useCallback, useRef } from 'react';
+     4→
+     5→// ==================== TYPES ====================
+     6→type LocationId = 'intro' | 'village' | 'forest' | 'town' | 'mountain' | 'cave' | 'castle' | 'celebration';
+     7→
+     8→interface Quest {
+     9→  id: string;
+    10→  name: string;
+    11→  location: LocationId;
+    12→  completed: boolean;
+    13→  xp: number;
+    14→}
+    15→
+    16→interface GameState {
+    17→  currentLocation: LocationId;
+    18→  quests: Quest[];
+    19→  xp: number;
+    20→  coins: number;
+    21→  stars: number;
+    22→  visitedLocations: LocationId[];
+    23→  unlockedPhotos: number[];
+    24→  openedGifts: number[];
+    25→  dialogueActive: boolean;
+    26→  currentDialogue: DialogueData | null;
+    27→  castleUnlocked: boolean;
+    28→  celebrationComplete: boolean;
+    29→  muted: boolean;
+    30→}
+    31→
+    32→interface DialogueData {
+    33→  speaker: string;
+    34→  lines: string[];
+    35→  currentLine: number;
+    36→  portrait?: string;
+    37→}
+    38→
+    39→interface MemoryTree {
+    40→  id: number;
+    41→  x: number;
+    42→  y: number;
+    43→  revealed: boolean;
+    44→  photo: number;
+    45→  message: string;
+    46→}
+    47→
+    48→interface FriendHouse {
+    49→  id: number;
+    50→  x: number;
+    51→  y: number;
+    52→  name: string;
+    53→  message: string;
+    54→  visited: boolean;
+    55→}
+    56→
+    57→interface Gift {
+    58→  id: number;
+    59→  name: string;
+    60→  message: string;
+    61→  opened: boolean;
+    62→  emoji: string;
+    63→}
+    64→
+    65→// ==================== AUDIO ENGINE ====================
+    66→class RetroAudio {
+    67→  private ctx: AudioContext | null = null;
+    68→  private _muted = true;
+    69→
+    70→  private getCtx(): AudioContext {
+    71→    if (!this.ctx) {
+    72→      this.ctx = new (window.AudioContext || (window as unknown as Record<string, unknown>).webkitAudioContext) as AudioContext;
+    73→    }
+    74→    return this.ctx;
+    75→  }
+    76→
+    77→  setMuted(m: boolean) {
+    78→    this._muted = m;
+    79→  }
+    80→
+    81→  get muted() { return this._muted; }
+    82→
+    83→  playNote(freq: number, duration: number, type: OscillatorType = 'square', volume = 0.1) {
+    84→    if (this._muted) return;
+    85→    try {
+    86→      const ctx = this.getCtx();
+    87→      const osc = ctx.createOscillator();
+    88→      const gain = ctx.createGain();
+    89→      osc.type = type;
+    90→      osc.frequency.value = freq;
+    91→      gain.gain.value = volume;
+    92→      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+    93→      osc.connect(gain);
+    94→      gain.connect(ctx.destination);
+    95→      osc.start(ctx.currentTime);
+    96→      osc.stop(ctx.currentTime + duration);
+    97→    } catch (e) { /* audio not available */ }
+    98→  }
+    99→
+   100→  coinSound() {
+   101→    this.playNote(987, 0.1);
+   102→    setTimeout(() => this.playNote(1318, 0.15), 80);
+   103→  }
+   104→
+   105→  chestSound() {
+   106→    this.playNote(523, 0.15);
+   107→    setTimeout(() => this.playNote(659, 0.15), 120);
+   108→    setTimeout(() => this.playNote(784, 0.15), 240);
+   109→    setTimeout(() => this.playNote(1046, 0.3), 360);
+   110→  }
+   111→
+   112→  questComplete() {
+   113→    [523, 587, 659, 784, 880, 1046].forEach((f, i) => {
+   114→      setTimeout(() => this.playNote(f, 0.15), i * 80);
+   115→    });
+   116→  }
+   117→
+   118→  stepSound() {
+   119→    this.playNote(200 + Math.random() * 100, 0.05, 'square', 0.03);
+   120→  }
+   121→
+   122→  dialogueSound() {
+   123→    this.playNote(440 + Math.random() * 200, 0.05, 'square', 0.05);
+   124→  }
+   125→
+   126→  celebrationMusic() {
+   127→    const melody = [523, 523, 587, 659, 659, 587, 523, 493, 440, 440, 493, 523, 523, 493, 493];
+   128→    melody.forEach((f, i) => {
+   129→      setTimeout(() => this.playNote(f, 0.2, 'square', 0.06), i * 200);
+   130→    });
+   131→  }
+   132→}
+   133→
+   134→const audio = new RetroAudio();
+   135→
+   136→// ==================== GAME DATA ====================
+   137→const INITIAL_QUESTS: Quest[] = [
+   138→  { id: 'explore_village', name: 'Visit Birthday Village', location: 'village', completed: false, xp: 50 },
+   139→  { id: 'explore_forest', name: 'Explore Memory Forest', location: 'forest', completed: false, xp: 100 },
+   140→  { id: 'visit_town', name: 'Visit Friendship Town', location: 'town', completed: false, xp: 100 },
+   141→  { id: 'climb_mountain', name: 'Climb Achievement Mountain', location: 'mountain', completed: false, xp: 150 },
+   142→  { id: 'open_gifts', name: 'Open Gift Chests', location: 'cave', completed: false, xp: 150 },
+   143→  { id: 'reach_castle', name: 'Reach Celebration Castle', location: 'castle', completed: false, xp: 200 },
+   144→];
+   145→
+   146→const MEMORY_TREES: MemoryTree[] = [
+   147→  { id: 1, x: 15, y: 30, revealed: false, photo: 1, message: 'Remember this iconic moment? Pure Rasheed energy!' },
+   148→  { id: 2, x: 40, y: 25, revealed: false, photo: 2, message: 'The man, the myth, the legend!' },
+   149→  { id: 3, x: 65, y: 35, revealed: false, photo: 3, message: 'Those athletic skills though!' },
+   150→  { id: 4, x: 25, y: 55, revealed: false, photo: 4, message: 'Big brain Rasheed moments!' },
+   151→  { id: 5, x: 55, y: 50, revealed: false, photo: 5, message: 'When Rasheed is being Rasheed' },
+   152→  { id: 6, x: 80, y: 40, revealed: false, photo: 6, message: 'The vibes are immaculate!' },
+   153→  { id: 7, x: 35, y: 70, revealed: false, photo: 7, message: 'Yapping level: Maximum!' },
+   154→  { id: 8, x: 70, y: 65, revealed: false, photo: 8, message: 'Birthday boi looking fresh!' },
+   155→];
+   156→
+   157→const FRIEND_HOUSES: FriendHouse[] = [
+   158→  { id: 1, x: 10, y: 35, name: "Bestie's House", message: "Happy Birthday Rasheed! You're the most energetic person I know. Keep being amazing!", visited: false },
+   159→  { id: 2, x: 35, y: 25, name: "Cricket Buddy's Pad", message: "Bro, you're the GOAT on the field AND off it. Happy birthday champion!", visited: false },
+   160→  { id: 3, x: 60, y: 40, name: 'Yap Club HQ', message: "Nobody yaps like you do and we love you for it! Happy birthday to the chief yapper!", visited: false },
+   161→  { id: 4, x: 80, y: 30, name: 'Gamer Den', message: "May your birthday be as epic as your cricket sixes! Keep smashing it!", visited: false },
+   162→  { id: 5, x: 25, y: 60, name: 'The Orange House', message: "Orange you glad it's your birthday? Because we are! Have the best day ever!", visited: false },
+   163→  { id: 6, x: 55, y: 65, name: 'Chill Zone', message: "To the guy who never stops talking and never stops being awesome - Happy Birthday!", visited: false },
+   164→];
+   165→
+   166→const GIFTS: Gift[] = [
+   167→  { id: 1, name: 'The Ultimate Gift', message: "I am a big gift myself to you so yeah! You're welcome!", opened: false, emoji: '🎁' },
+   168→  { id: 2, name: 'Something You Want', message: 'Something you want... more yapping sessions? Obviously!', opened: false, emoji: '⭐' },
+   169→  { id: 3, name: 'Avolo Dhan!', message: 'Avolo dhan! The mystery gift has been revealed!', opened: false, emoji: '🔮' },
+   170→];
+   171→
+   172→const ACHIEVEMENTS = [
+   173→  { icon: '🏏', title: 'Cricket Legend', desc: 'Smashed it on the field and off it' },
+   174→  { icon: '🗣️', title: 'Master Yapper', desc: 'Can talk for 5 hours straight without repeating a topic' },
+   175→  { icon: '🏃', title: 'Extraordinary Athlete', desc: 'Runs faster than the rumors spread' },
+   176→  { icon: '💪', title: 'Iron Will', desc: 'Never backs down from a challenge' },
+   177→  { icon: '🎵', title: 'Malli Poo Fan #1', desc: 'Has Malli Poo on loop 24/7' },
+   178→  { icon: '🧡', title: 'Color Coordinated', desc: 'Rocked black, blue, orange, red & white like a boss' },
+   179→  { icon: '🎂', title: 'Birthday Boss', desc: 'Leveled up to a new age!' },
+   180→  { icon: '🌟', title: 'Living Legend', desc: 'Being Abdul Rasheed is the achievement' },
+   181→];
+   182→
+   183→// ==================== PARTICLES ====================
+   184→function Particles({ type, count = 20 }: { type: 'stars' | 'confetti' | 'hearts' | 'sparkles' | 'snow'; count?: number }) {
+   185→  const [particles] = useState(() =>
+   186→    Array.from({ length: count }, (_, i) => {
+   187→      const left = Math.random() * 100;
+   188→      const delay = Math.random() * 5;
+   189→      const duration = 3 + Math.random() * 4;
+   190→      const size = 4 + Math.random() * 8;
+   191→      const emojis = type === 'confetti' ? ['🎊', '🎉', '✨', '⭐', '💙', '🧡'] :
+   192→        type === 'hearts' ? ['❤️', '💙', '🧡', '💜'] :
+   193→        type === 'sparkles' ? ['✨', '⭐', '💫', '🌟'] :
+   194→        type === 'snow' ? ['❄', '❅', '❆'] :
+   195→        ['⭐', '✨', '💫'];
+   196→      const emoji = emojis[Math.floor(Math.random() * emojis.length)];
+   197→      return { left, delay, duration, size, emoji, id: i };
+   198→    })
+   199→  );
+   200→
+   201→  return (
+   202→    <div className="absolute inset-0 pointer-events-none overflow-hidden z-30">
+   203→      {particles.map(p => (
+   204→        <div
+   205→          key={p.id}
+   206→          className="absolute animate-fall"
+   207→          style={{
+   208→            left: `${p.left}%`,
+   209→            top: '-5%',
+   210→            fontSize: `${p.size}px`,
+   211→            animationDelay: `${p.delay}s`,
+   212→            animationDuration: `${p.duration}s`,
+   213→          }}
+   214→        >
+   215→          {p.emoji}
+   216→        </div>
+   217→      ))}
+   218→    </div>
+   219→  );
+   220→}
+   221→
+   222→// ==================== FLOATING ELEMENTS ====================
+   223→function FloatingElements() {
+   224→  return (
+   225→    <div className="absolute inset-0 pointer-events-none overflow-hidden z-10">
+   226→      <div className="absolute animate-cloud text-4xl" style={{ top: '5%', left: '-10%' }}>☁️</div>
+   227→      <div className="absolute animate-cloud text-3xl" style={{ top: '12%', left: '-20%', animationDelay: '8s' }}>☁️</div>
+   228→      <div className="absolute animate-cloud text-5xl" style={{ top: '3%', left: '-30%', animationDelay: '15s' }}>☁️</div>
+   229→      {[...Array(6)].map((_, i) => (
+   230→        <div
+   231→          key={i}
+   232→          className="absolute animate-float text-sm"
+   233→          style={{
+   234→            left: `${10 + i * 14}%`,
+   235→            top: `${5 + (i % 3) * 10}%`,
+   236→            animationDelay: `${i * 0.5}s`,
+   237→            animationDuration: `${2 + (i % 3)}s`,
+   238→          }}
+   239→        >
+   240→          ✨
+   241→        </div>
+   242→      ))}
+   243→    </div>
+   244→  );
+   245→}
+   246→
+   247→// ==================== DIALOGUE BOX ====================
+   248→function DialogueBox({ dialogue, onAdvance, onClose }: {
+   249→  dialogue: DialogueData;
+   250→  onAdvance: () => void;
+   251→  onClose: () => void;
+   252→}) {
+   253→  const isLastLine = dialogue.currentLine >= dialogue.lines.length - 1;
+   254→
+   255→  return (
+   256→    <div className="absolute bottom-4 left-4 right-4 z-50 animate-slideUp">
+   257→      <div className="pixel-border bg-gray-900/95 p-4 max-w-2xl mx-auto">
+   258→        <div className="flex items-start gap-3">
+   259→          <div className="pixel-border bg-gray-800 p-2 text-2xl shrink-0">
+   260→            {dialogue.portrait || '👤'}
+   261→          </div>
+   262→          <div className="flex-1">
+   263→            <div className="text-yellow-400 text-sm mb-1" style={{ fontFamily: "'Press Start 2P', monospace" }}>{dialogue.speaker}</div>
+   264→            <div className="text-white text-xs leading-relaxed" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   265→              {dialogue.lines[dialogue.currentLine]}
+   266→            </div>
+   267→          </div>
+   268→        </div>
+   269→        <div className="text-right mt-2">
+   270→          <button
+   271→            onClick={isLastLine ? onClose : onAdvance}
+   272→            className="text-xs text-yellow-400 hover:text-yellow-300 animate-pulse"
+   273→            style={{ fontFamily: "'Press Start 2P', monospace" }}
+   274→          >
+   275→            {isLastLine ? '[ CLOSE ]' : '[ NEXT >]'}
+   276→          </button>
+   277→        </div>
+   278→      </div>
+   279→    </div>
+   280→  );
+   281→}
+   282→
+   283→// ==================== QUEST LOG ====================
+   284→function QuestLog({ quests, xp, coins, stars, onClose }: {
+   285→  quests: Quest[];
+   286→  xp: number;
+   287→  coins: number;
+   288→  stars: number;
+   289→  onClose: () => void;
+   290→}) {
+   291→  return (
+   292→    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70" onClick={onClose}>
+   293→      <div className="pixel-border bg-gray-900/98 p-6 max-w-lg w-full mx-4 max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+   294→        <h2 className="text-yellow-400 text-lg text-center mb-4" style={{ fontFamily: "'Press Start 2P', monospace" }}>QUEST LOG</h2>
+   295→
+   296→        <div className="flex justify-around mb-4 pixel-border bg-gray-800 p-3">
+   297→          <div className="text-center">
+   298→            <div className="text-yellow-400 text-lg" style={{ fontFamily: "'Press Start 2P', monospace" }}>{xp}</div>
+   299→            <div className="text-gray-400 text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>XP</div>
+   300→          </div>
+   301→          <div className="text-center">
+   302→            <div className="text-yellow-400 text-lg" style={{ fontFamily: "'Press Start 2P', monospace" }}>{coins}</div>
+   303→            <div className="text-gray-400 text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>COINS</div>
+   304→          </div>
+   305→          <div className="text-center">
+   306→            <div className="text-yellow-400 text-lg" style={{ fontFamily: "'Press Start 2P', monospace" }}>{stars}</div>
+   307→            <div className="text-gray-400 text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>STARS</div>
+   308→          </div>
+   309→        </div>
+   310→
+   311→        <div className="space-y-2">
+   312→          {quests.map((q) => (
+   313→            <div key={q.id} className={`pixel-border p-2 flex items-center gap-2 ${q.completed ? 'bg-green-900/50' : 'bg-gray-800/50'}`}>
+   314→              <span className="text-sm" style={{ fontFamily: "'Press Start 2P', monospace" }}>{q.completed ? '✅' : '⬜'}</span>
+   315→              <span className={`text-xs flex-1 ${q.completed ? 'text-green-400 line-through' : 'text-white'}`} style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   316→                {q.name}
+   317→              </span>
+   318→              <span className="text-yellow-400 text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>+{q.xp}XP</span>
+   319→            </div>
+   320→          ))}
+   321→        </div>
+   322→
+   323→        <div className="mt-4 text-center">
+   324→          <button onClick={onClose} className="pixel-border bg-gray-800 px-4 py-2 text-xs text-white hover:bg-gray-700" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   325→            [ CLOSE ]
+   326→          </button>
+   327→        </div>
+   328→      </div>
+   329→    </div>
+   330→  );
+   331→}
+   332→
+   333→// ==================== PHOTO VIEWER ====================
+   334→function PhotoViewer({ photoIndex, message, onClose }: {
+   335→  photoIndex: number;
+   336→  message: string;
+   337→  onClose: () => void;
+   338→}) {
+   339→  return (
+   340→    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80" onClick={onClose}>
+   341→      <div className="pixel-border bg-gray-900 p-4 max-w-sm w-full mx-4 animate-popIn" onClick={e => e.stopPropagation()}>
+   342→        <h3 className="text-yellow-400 text-sm text-center mb-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>Memory Unlocked!</h3>
+   343→        <div className="pixel-border bg-black p-1 mb-3">
+   344→          <img
+   345→            src={`/images/photo${photoIndex}.png`}
+   346→            alt={`Memory ${photoIndex}`}
+   347→            className="w-full h-48 object-cover"
+   348→          />
+   349→        </div>
+   350→        <p className="text-white text-[10px] text-center mb-3 leading-relaxed" style={{ fontFamily: "'Press Start 2P', monospace" }}>{message}</p>
+   351→        <div className="text-center">
+   352→          <button onClick={onClose} className="pixel-border bg-gray-800 px-4 py-2 text-[10px] text-white hover:bg-gray-700" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   353→            [ COLLECT ]
+   354→          </button>
+   355→        </div>
+   356→      </div>
+   357→    </div>
+   358→  );
+   359→}
+   360→
+   361→// ==================== GIFT CHEST VIEWER ====================
+   362→function GiftChestViewer({ gift, onOpen, onClose }: {
+   363→  gift: Gift;
+   364→  onOpen: () => void;
+   365→  onClose: () => void;
+   366→}) {
+   367→  return (
+   368→    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80" onClick={onClose}>
+   369→      <div className="pixel-border bg-gray-900 p-6 max-w-sm w-full mx-4 animate-popIn" onClick={e => e.stopPropagation()}>
+   370→        {!gift.opened ? (
+   371→          <>
+   372→            <div className="text-center text-6xl mb-4 animate-bounce">🎁</div>
+   373→            <h3 className="text-yellow-400 text-sm text-center mb-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>{gift.name}</h3>
+   374→            <div className="text-center">
+   375→              <button
+   376→                onClick={onOpen}
+   377→                className="pixel-border bg-yellow-600 px-6 py-3 text-sm text-white hover:bg-yellow-500 animate-pulse"
+   378→                style={{ fontFamily: "'Press Start 2P', monospace" }}
+   379→              >
+   380→                OPEN CHEST
+   381→              </button>
+   382→            </div>
+   383→          </>
+   384→        ) : (
+   385→          <>
+   386→            <div className="text-center text-6xl mb-4 animate-popIn">{gift.emoji}</div>
+   387→            <h3 className="text-yellow-400 text-sm text-center mb-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>{gift.name}</h3>
+   388→            <p className="text-white text-[10px] text-center mb-4 leading-relaxed" style={{ fontFamily: "'Press Start 2P', monospace" }}>{gift.message}</p>
+   389→            <div className="text-center">
+   390→              <button onClick={onClose} className="pixel-border bg-gray-800 px-4 py-2 text-[10px] text-white hover:bg-gray-700" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   391→                [ AWESOME! ]
+   392→              </button>
+   393→            </div>
+   394→          </>
+   395→        )}
+   396→      </div>
+   397→    </div>
+   398→  );
+   399→}
+   400→
+   401→// ==================== HUD ====================
+   402→function HUD({ state, onQuestLog, onMuteToggle, onMapOpen }: {
+   403→  state: GameState;
+   404→  onQuestLog: () => void;
+   405→  onMuteToggle: () => void;
+   406→  onMapOpen: () => void;
+   407→}) {
+   408→  const completedCount = state.quests.filter(q => q.completed).length;
+   409→  const totalCount = state.quests.length;
+   410→
+   411→  return (
+   412→    <div className="absolute top-0 left-0 right-0 z-40 p-2 flex justify-between items-start pointer-events-none">
+   413→      <div className="pointer-events-auto flex flex-col gap-1">
+   414→        <button onClick={onMapOpen} className="pixel-border bg-gray-900/90 px-2 py-1 text-[10px] text-white hover:bg-gray-800" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   415→          MAP
+   416→        </button>
+   417→        <button onClick={onQuestLog} className="pixel-border bg-gray-900/90 px-2 py-1 text-[10px] text-white hover:bg-gray-800" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   418→          {completedCount}/{totalCount}
+   419→        </button>
+   420→      </div>
+   421→
+   422→      <div className="pointer-events-auto flex flex-col gap-1 items-end">
+   423→        <div className="pixel-border bg-gray-900/90 px-2 py-1 text-[10px] text-yellow-400" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   424→          XP:{state.xp}
+   425→        </div>
+   426→        <div className="pixel-border bg-gray-900/90 px-2 py-1 text-[10px] text-yellow-400" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   427→          COINS:{state.coins}
+   428→        </div>
+   429→        <button onClick={onMuteToggle} className="pixel-border bg-gray-900/90 px-2 py-1 text-[10px] text-white hover:bg-gray-800">
+   430→          {state.muted ? '🔇' : '🔊'}
+   431→        </button>
+   432→      </div>
+   433→    </div>
+   434→  );
+   435→}
+   436→
+   437→// ==================== VIRTUAL JOYSTICK ====================
+   438→function VirtualJoystick({ onDirection }: { onDirection: (dir: string) => void }) {
+   439→  return (
+   440→    <div className="absolute bottom-6 left-4 z-40 md:hidden">
+   441→      <div className="grid grid-cols-3 gap-1 w-24">
+   442→        <div />
+   443→        <button
+   444→          className="pixel-border bg-gray-900/80 p-2 text-center text-lg active:bg-gray-700"
+   445→          onTouchStart={(e) => { e.preventDefault(); onDirection('up'); }}
+   446→        >
+   447→          ▲
+   448→        </button>
+   449→        <div />
+   450→        <button
+   451→          className="pixel-border bg-gray-900/80 p-2 text-center text-lg active:bg-gray-700"
+   452→          onTouchStart={(e) => { e.preventDefault(); onDirection('left'); }}
+   453→        >
+   454→          ◀
+   455→        </button>
+   456→        <div className="pixel-border bg-gray-900/80 p-2 text-center text-[8px] flex items-center justify-center active:bg-gray-700" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   457→          A
+   458→        </div>
+   459→        <button
+   460→          className="pixel-border bg-gray-900/80 p-2 text-center text-lg active:bg-gray-700"
+   461→          onTouchStart={(e) => { e.preventDefault(); onDirection('right'); }}
+   462→        >
+   463→          ▶
+   464→        </button>
+   465→        <div />
+   466→        <button
+   467→          className="pixel-border bg-gray-900/80 p-2 text-center text-lg active:bg-gray-700"
+   468→          onTouchStart={(e) => { e.preventDefault(); onDirection('down'); }}
+   469→        >
+   470→          ▼
+   471→        </button>
+   472→        <div />
+   473→      </div>
+   474→    </div>
+   475→  );
+   476→}
+   477→
+   478→// ==================== WORLD MAP ====================
+   479→function WorldMap({ currentLocation, castleUnlocked, onTravel, onClose }: {
+   480→  currentLocation: LocationId;
+   481→  castleUnlocked: boolean;
+   482→  onTravel: (loc: LocationId) => void;
+   483→  onClose: () => void;
+   484→}) {
+   485→  const locations = [
+   486→    { id: 'village' as LocationId, name: 'Birthday Village', x: 30, y: 70, emoji: '🏘️', unlocked: true },
+   487→    { id: 'forest' as LocationId, name: 'Memory Forest', x: 55, y: 55, emoji: '🌲', unlocked: true },
+   488→    { id: 'town' as LocationId, name: 'Friendship Town', x: 75, y: 70, emoji: '🏘️', unlocked: true },
+   489→    { id: 'mountain' as LocationId, name: 'Achievement Mt.', x: 50, y: 30, emoji: '⛰️', unlocked: true },
+   490→    { id: 'cave' as LocationId, name: 'Gift Cave', x: 20, y: 45, emoji: '🕳️', unlocked: true },
+   491→    { id: 'castle' as LocationId, name: 'Castle', x: 80, y: 20, emoji: '🏰', unlocked: castleUnlocked },
+   492→  ];
+   493→
+   494→  return (
+   495→    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80" onClick={onClose}>
+   496→      <div className="pixel-border bg-gradient-to-b from-blue-900 to-green-900 p-6 max-w-lg w-full mx-4 relative" style={{ minHeight: '420px' }} onClick={e => e.stopPropagation()}>
+   497→        <div className="flex justify-between items-center mb-4">
+   498→          <h2 className="text-yellow-400 text-sm" style={{ fontFamily: "'Press Start 2P', monospace" }}>WORLD MAP</h2>
+   499→          <button onClick={onClose} className="text-white text-[10px] hover:text-yellow-400" style={{ fontFamily: "'Press Start 2P', monospace" }}>[X]</button>
+   500→        </div>
+   501→        <p className="text-gray-300 text-[8px] mb-4" style={{ fontFamily: "'Press Start 2P', monospace" }}>Click a location to travel</p>
+   502→
+   503→        {/* Paths */}
+   504→        <svg className="absolute inset-0 w-full h-full pointer-events-none" style={{ zIndex: 1 }}>
+   505→          <line x1="30%" y1="70%" x2="55%" y2="55%" stroke="#8B7355" strokeWidth="2" strokeDasharray="4" />
+   506→          <line x1="55%" y1="55%" x2="75%" y2="70%" stroke="#8B7355" strokeWidth="2" strokeDasharray="4" />
+   507→          <line x1="30%" y1="70%" x2="20%" y2="45%" stroke="#8B7355" strokeWidth="2" strokeDasharray="4" />
+   508→          <line x1="55%" y1="55%" x2="50%" y2="30%" stroke="#8B7355" strokeWidth="2" strokeDasharray="4" />
+   509→          {castleUnlocked && (
+   510→            <line x1="50%" y1="30%" x2="80%" y2="20%" stroke="#FFD700" strokeWidth="3" strokeDasharray="6" />
+   511→          )}
+   512→        </svg>
+   513→
+   514→        {locations.map(loc => (
+   515→          <button
+   516→            key={loc.id}
+   517→            className={`absolute z-10 flex flex-col items-center transition-all ${loc.unlocked ? 'hover:scale-110 cursor-pointer' : 'cursor-not-allowed opacity-40'}`}
+   518→            style={{ left: `${loc.x}%`, top: `${loc.y}%`, transform: 'translate(-50%, -50%)' }}
+   519→            onClick={() => loc.unlocked && onTravel(loc.id)}
+   520→            disabled={!loc.unlocked}
+   521→          >
+   522→            <span className="text-3xl">{loc.unlocked ? loc.emoji : '🔒'}</span>
+   523→            <span className={`text-[7px] mt-1 ${currentLocation === loc.id ? 'text-yellow-400' : 'text-white'} text-center whitespace-nowrap`} style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   524→              {loc.name}
+   525→            </span>
+   526→            {currentLocation === loc.id && (
+   527→              <span className="text-[7px] text-red-400 animate-pulse" style={{ fontFamily: "'Press Start 2P', monospace" }}>HERE</span>
+   528→            )}
+   529→          </button>
+   530→        ))}
+   531→
+   532→        {/* Player position */}
+   533→        <div
+   534→          className="absolute z-20 animate-bounce text-lg"
+   535→          style={{
+   536→            left: `${locations.find(l => l.id === currentLocation)?.x || 30}%`,
+   537→            top: `${(locations.find(l => l.id === currentLocation)?.y || 70) - 8}%`,
+   538→            transform: 'translate(-50%, -50%)',
+   539→          }}
+   540→        >
+   541→          🧙
+   542→        </div>
+   543→      </div>
+   544→    </div>
+   545→  );
+   546→}
+   547→
+   548→// ==================== INTRO SCREEN ====================
+   549→function IntroScreen({ onStart }: { onStart: () => void }) {
+   550→  const [showText, setShowText] = useState(false);
+   551→  const [showButton, setShowButton] = useState(false);
+   552→
+   553→  useEffect(() => {
+   554→    const t1 = setTimeout(() => setShowText(true), 1000);
+   555→    const t2 = setTimeout(() => setShowButton(true), 3000);
+   556→    return () => { clearTimeout(t1); clearTimeout(t2); };
+   557→  }, []);
+   558→
+   559→  return (
+   560→    <div className="absolute inset-0 bg-black flex flex-col items-center justify-center z-50">
+   561→      <Particles type="stars" count={30} />
+   562→
+   563→      <div className="text-center relative z-10 px-4">
+   564→        <div className="text-6xl mb-4 animate-float">⭐</div>
+   565→        {showText && (
+   566→          <div className="animate-fadeIn">
+   567→            <h1 className="text-yellow-400 text-lg sm:text-2xl mb-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>Welcome, Adventurer.</h1>
+   568→            <p className="text-gray-400 text-[10px] sm:text-xs mb-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>A mysterious pixel world has appeared...</p>
+   569→            <p className="text-white text-[8px] sm:text-[10px] mb-8" style={{ fontFamily: "'Press Start 2P', monospace" }}>An important celebration awaits.</p>
+   570→          </div>
+   571→        )}
+   572→        {showButton && (
+   573→          <button
+   574→            onClick={onStart}
+   575→            className="pixel-border bg-yellow-600 px-6 sm:px-8 py-3 text-xs sm:text-sm text-white hover:bg-yellow-500 animate-pulse"
+   576→            style={{ fontFamily: "'Press Start 2P', monospace" }}
+   577→          >
+   578→            START ADVENTURE
+   579→          </button>
+   580→        )}
+   581→      </div>
+   582→
+   583→      <div className="absolute bottom-4 text-gray-600 text-[7px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   584→        HAPPY BIRTHDAY ERUMA
+   585→      </div>
+   586→    </div>
+   587→  );
+   588→}
+   589→
+   590→// ==================== BIRTHDAY VILLAGE ====================
+   591→function BirthdayVillage({ onStartDialogue, onExplore }: {
+   592→  onStartDialogue: (d: DialogueData) => void;
+   593→  onExplore: () => void;
+   594→}) {
+   595→  return (
+   596→    <div className="absolute inset-0 bg-gradient-to-b from-sky-400 via-sky-300 to-green-600">
+   597→      <FloatingElements />
+   598→      <div className="absolute text-2xl animate-fly z-20" style={{ top: '18%' }}>🐦</div>
+   599→
+   600→      {/* Ground */}
+   601→      <div className="absolute bottom-0 left-0 right-0 h-2/5 bg-green-600">
+   602→        <div className="absolute top-0 left-0 right-0 h-4 bg-green-700" />
+   603→      </div>
+   604→
+   605→      {/* Path */}
+   606→      <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-2/5 bg-amber-700" />
+   607→
+   608→      {/* Banner */}
+   609→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+   610→        <div className="pixel-border bg-black/80 px-3 py-2">
+   611→          <span className="text-yellow-400 text-[10px] sm:text-xs" style={{ fontFamily: "'Press Start 2P', monospace" }}>HAPPY BIRTHDAY ERUMA</span>
+   612→        </div>
+   613→      </div>
+   614→
+   615→      <div className="absolute top-24 left-1/2 -translate-x-1/2 z-20">
+   616→        <div className="pixel-border bg-gray-900/80 px-3 py-1">
+   617→          <span className="text-white text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>CELEBRATION DAY!</span>
+   618→        </div>
+   619→      </div>
+   620→
+   621→      {/* Welcome Sign */}
+   622→      <button
+   623→        className="absolute z-20 hover:scale-105 transition-transform"
+   624→        style={{ left: '45%', top: '35%' }}
+   625→        onClick={() => onStartDialogue({
+   626→          speaker: 'Welcome Sign',
+   627→          lines: [
+   628→            'BIRTHDAY VILLAGE',
+   629→            'Today is not just another day...',
+   630→            'An important celebration awaits!',
+   631→            'Explore the world to unlock the castle!'
+   632→          ],
+   633→          currentLine: 0,
+   634→          portrait: '🪧'
+   635→        })}
+   636→      >
+   637→        <div className="pixel-border bg-amber-800 p-1 text-center">
+   638→          <div className="w-1 h-6 bg-amber-900 mx-auto" />
+   639→          <div className="pixel-border bg-amber-100 px-3 py-1">
+   640→            <span className="text-amber-900 text-[8px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>WELCOME</span>
+   641→          </div>
+   642→        </div>
+   643→      </button>
+   644→
+   645→      {/* NPC Elder */}
+   646→      <button
+   647→        className="absolute z-20 hover:scale-105 transition-transform animate-idle"
+   648→        style={{ left: '25%', top: '45%' }}
+   649→        onClick={() => onStartDialogue({
+   650→          speaker: 'Village Elder',
+   651→          lines: [
+   652→            'Ah, welcome young adventurer!',
+   653→            'Today is a very special day for someone amazing...',
+   654→            'Abdul Rasheed is celebrating another level up!',
+   655→            'Explore every corner of this world to celebrate properly!',
+   656→            'The castle awaits the true birthday hero!'
+   657→          ],
+   658→          currentLine: 0,
+   659→          portrait: '👴'
+   660→        })}
+   661→      >
+   662→        <div className="text-4xl">👴</div>
+   663→        <div className="text-[7px] text-white text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>TALK</div>
+   664→      </button>
+   665→
+   666→      {/* Cat NPC */}
+   667→      <button
+   668→        className="absolute z-20 hover:scale-105 transition-transform"
+   669→        style={{ left: '65%', top: '50%' }}
+   670→        onClick={() => onStartDialogue({
+   671→          speaker: 'Village Cat',
+   672→          lines: [
+   673→            'Meow!',
+   674→            'I saw a gift hidden in a cave nearby...',
+   675→            'You should definitely check it out!',
+   676→            'Purr... happy birthday to the special human!'
+   677→          ],
+   678→          currentLine: 0,
+   679→          portrait: '🐱'
+   680→        })}
+   681→      >
+   682→        <div className="text-3xl">🐱</div>
+   683→      </button>
+   684→
+   685→      {/* Houses */}
+   686→      <div className="absolute text-4xl" style={{ left: '10%', top: '40%' }}>🏠</div>
+   687→      <div className="absolute text-3xl" style={{ left: '75%', top: '42%' }}>🏡</div>
+   688→
+   689→      {/* Decorations */}
+   690→      <div className="absolute text-2xl" style={{ left: '50%', top: '30%' }}>🎈</div>
+   691→      <div className="absolute text-2xl" style={{ left: '40%', top: '28%' }}>🎈</div>
+   692→      <div className="absolute text-xl" style={{ left: '55%', top: '25%' }}>🎊</div>
+   693→      <div className="absolute text-xl" style={{ left: '35%', top: '32%' }}>🎉</div>
+   694→
+   695→      {/* Trees */}
+   696→      <div className="absolute text-3xl" style={{ left: '5%', top: '48%' }}>🌲</div>
+   697→      <div className="absolute text-2xl" style={{ left: '88%', top: '55%' }}>🌳</div>
+   698→
+   699→      {/* Flowers */}
+   700→      <div className="absolute text-lg" style={{ left: '30%', top: '58%' }}>🌸</div>
+   701→      <div className="absolute text-lg" style={{ left: '60%', top: '56%' }}>🌻</div>
+   702→
+   703→      {/* Explore button */}
+   704→      <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20">
+   705→        <button onClick={onExplore} className="pixel-border bg-yellow-600 px-4 py-2 text-[10px] text-white hover:bg-yellow-500 animate-pulse" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   706→          EXPLORE WORLD
+   707→        </button>
+   708→      </div>
+   709→    </div>
+   710→  );
+   711→}
+   712→
+   713→// ==================== MEMORY FOREST ====================
+   714→function MemoryForest({ trees, onTreeClick, onStartDialogue }: {
+   715→  trees: MemoryTree[];
+   716→  onTreeClick: (tree: MemoryTree) => void;
+   717→  onStartDialogue: (d: DialogueData) => void;
+   718→}) {
+   719→  return (
+   720→    <div className="absolute inset-0 bg-gradient-to-b from-green-900 via-green-800 to-green-950">
+   721→      <Particles type="sparkles" count={8} />
+   722→
+   723→      <div className="absolute bottom-0 left-0 right-0 h-1/4 bg-green-950">
+   724→        <div className="absolute top-0 left-0 right-0 h-2 bg-green-900" />
+   725→      </div>
+   726→
+   727→      {/* Title */}
+   728→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+   729→        <div className="pixel-border bg-green-950/90 px-3 py-2">
+   730→          <span className="text-green-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>MEMORY FOREST</span>
+   731→        </div>
+   732→      </div>
+   733→
+   734→      {/* Trees */}
+   735→      {trees.map(tree => (
+   736→        <button
+   737→          key={tree.id}
+   738→          className={`absolute z-20 transition-all hover:scale-110 ${tree.revealed ? 'animate-glow' : ''}`}
+   739→          style={{ left: `${tree.x}%`, top: `${tree.y}%`, transform: 'translate(-50%, -50%)' }}
+   740→          onClick={() => onTreeClick(tree)}
+   741→        >
+   742→          <div className="text-4xl">{tree.revealed ? '🌳' : '🌲'}</div>
+   743→          <div className="text-[7px] text-center mt-1" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   744→            {tree.revealed ? 'VIEW' : 'TOUCH'}
+   745→          </div>
+   746→          {tree.revealed && (
+   747→            <div className="absolute -top-2 -right-2 text-sm animate-float">⭐</div>
+   748→          )}
+   749→        </button>
+   750→      ))}
+   751→
+   752→      {/* Wizard */}
+   753→      <button
+   754→        className="absolute z-20 hover:scale-105 transition-transform animate-idle"
+   755→        style={{ left: '50%', top: '18%' }}
+   756→        onClick={() => onStartDialogue({
+   757→          speaker: 'Forest Wizard',
+   758→          lines: [
+   759→            'Welcome to the Memory Forest, traveler...',
+   760→            'Each tree holds a precious memory of the birthday hero.',
+   761→            'Touch each tree to unlock the memories within!',
+   762→            'Abdul Rasheed has lived quite the adventure so far!',
+   763→            'Complete your journey to unlock the castle!'
+   764→          ],
+   765→          currentLine: 0,
+   766→          portrait: '🧙'
+   767→        })}
+   768→      >
+   769→        <div className="text-4xl">🧙</div>
+   770→        <div className="text-[7px] text-green-300 text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>TALK</div>
+   771→      </button>
+   772→
+   773→      {/* Decorations */}
+   774→      <div className="absolute text-xl" style={{ left: '5%', top: '60%' }}>🍄</div>
+   775→      <div className="absolute text-lg" style={{ left: '90%', top: '55%' }}>🍄</div>
+   776→      <div className="absolute text-sm" style={{ left: '12%', top: '40%' }}>🦋</div>
+   777→      <div className="absolute text-sm" style={{ left: '75%', top: '48%' }}>🦋</div>
+   778→
+   779→      {/* Falling leaves */}
+   780→      {[...Array(4)].map((_, i) => (
+   781→        <div
+   782→          key={i}
+   783→          className="absolute animate-fall text-sm pointer-events-none"
+   784→          style={{
+   785→            left: `${15 + i * 20}%`,
+   786→            top: '-5%',
+   787→            animationDelay: `${i * 2}s`,
+   788→            animationDuration: `${4 + i}s`,
+   789→          }}
+   790→        >
+   791→          🍃
+   792→        </div>
+   793→      ))}
+   794→    </div>
+   795→  );
+   796→}
+   797→
+   798→// ==================== FRIENDSHIP TOWN ====================
+   799→function FriendshipTown({ houses, onHouseClick, onStartDialogue }: {
+   800→  houses: FriendHouse[];
+   801→  onHouseClick: (house: FriendHouse) => void;
+   802→  onStartDialogue: (d: DialogueData) => void;
+   803→}) {
+   804→  return (
+   805→    <div className="absolute inset-0 bg-gradient-to-b from-orange-400 via-amber-300 to-green-600">
+   806→      <FloatingElements />
+   807→
+   808→      <div className="absolute bottom-0 left-0 right-0 h-2/5 bg-green-600">
+   809→        <div className="absolute top-0 left-0 right-0 h-4 bg-green-700" />
+   810→      </div>
+   811→
+   812→      {/* Title */}
+   813→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+   814→        <div className="pixel-border bg-gray-900/90 px-3 py-2">
+   815→          <span className="text-orange-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>FRIENDSHIP TOWN</span>
+   816→        </div>
+   817→      </div>
+   818→
+   819→      {/* Houses */}
+   820→      {houses.map(house => (
+   821→        <button
+   822→          key={house.id}
+   823→          className={`absolute z-20 transition-all hover:scale-105 ${house.visited ? 'animate-glow' : ''}`}
+   824→          style={{ left: `${house.x}%`, top: `${house.y}%`, transform: 'translate(-50%, -50%)' }}
+   825→          onClick={() => onHouseClick(house)}
+   826→        >
+   827→          <div className="text-4xl">{house.visited ? '🏠' : '🏠'}</div>
+   828→          <div className="text-[6px] text-white text-center mt-1 whitespace-nowrap" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   829→            {house.name}
+   830→          </div>
+   831→          {house.visited && (
+   832→            <div className="absolute -top-2 -right-2 text-sm animate-float">✅</div>
+   833→          )}
+   834→        </button>
+   835→      ))}
+   836→
+   837→      {/* Grandpa */}
+   838→      <button
+   839→        className="absolute z-20 hover:scale-105 transition-transform animate-idle"
+   840→        style={{ left: '45%', top: '22%' }}
+   841→        onClick={() => onStartDialogue({
+   842→          speaker: 'Grandpa',
+   843→          lines: [
+   844→            "I've been waiting all year for this celebration!",
+   845→            'Abdul Rasheed is one special young man!',
+   846→            'Every house in this town has someone who cares about him.',
+   847→            'Visit each house to collect birthday wishes!',
+   848→            'The more love you collect, the closer the castle gets!'
+   849→          ],
+   850→          currentLine: 0,
+   851→          portrait: '👴'
+   852→        })}
+   853→      >
+   854→        <div className="text-4xl">👴</div>
+   855→        <div className="text-[7px] text-white text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>TALK</div>
+   856→      </button>
+   857→
+   858→      {/* Decorations */}
+   859→      <div className="absolute text-xl" style={{ left: '20%', top: '50%' }}>🏮</div>
+   860→      <div className="absolute text-xl" style={{ left: '75%', top: '52%' }}>🏮</div>
+   861→      <div className="absolute text-lg" style={{ left: '5%', top: '65%' }}>🌷</div>
+   862→      <div className="absolute text-lg" style={{ left: '90%', top: '62%' }}>🌼</div>
+   863→    </div>
+   864→  );
+   865→}
+   866→
+   867→// ==================== ACHIEVEMENT MOUNTAIN ====================
+   868→function AchievementMountain({ onStartDialogue }: { onStartDialogue: (d: DialogueData) => void }) {
+   869→  return (
+   870→    <div className="absolute inset-0 bg-gradient-to-b from-blue-900 via-blue-800 to-gray-700">
+   871→      <Particles type="snow" count={12} />
+   872→
+   873→      {/* Title */}
+   874→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+   875→        <div className="pixel-border bg-gray-900/90 px-3 py-2">
+   876→          <span className="text-blue-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>ACHIEVEMENT MT.</span>
+   877→        </div>
+   878→      </div>
+   879→
+   880→      {/* Achievements */}
+   881→      <div className="absolute inset-0 z-20 overflow-y-auto p-4 pt-24 pb-20">
+   882→        <div className="max-w-sm mx-auto space-y-3">
+   883→          {ACHIEVEMENTS.map((ach, i) => (
+   884→            <div
+   885→              key={i}
+   886→              className="pixel-border bg-gray-900/90 p-3 flex items-center gap-3 animate-slideIn"
+   887→              style={{ animationDelay: `${i * 0.1}s` }}
+   888→            >
+   889→              <span className="text-2xl">{ach.icon}</span>
+   890→              <div className="flex-1 min-w-0">
+   891→                <div className="text-yellow-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>{ach.title}</div>
+   892→                <div className="text-gray-300 text-[8px] mt-1" style={{ fontFamily: "'Press Start 2P', monospace" }}>{ach.desc}</div>
+   893→              </div>
+   894→              <div className="text-sm shrink-0">⭐</div>
+   895→            </div>
+   896→          ))}
+   897→        </div>
+   898→      </div>
+   899→
+   900→      {/* Eagle NPC */}
+   901→      <button
+   902→        className="absolute z-20 hover:scale-105 transition-transform"
+   903→        style={{ left: '80%', top: '18%' }}
+   904→        onClick={() => onStartDialogue({
+   905→          speaker: 'Mountain Eagle',
+   906→          lines: [
+   907→            'SCREEEE!',
+   908→            "From up here I can see all of Abdul Rasheed's achievements!",
+   909→            "He's climbed many mountains - both real and metaphorical!",
+   910→            'An extraordinary athlete with an iron will!',
+   911→            'His yapping power level is over 9000!'
+   912→          ],
+   913→          currentLine: 0,
+   914→          portrait: '🦅'
+   915→        })}
+   916→      >
+   917→        <div className="text-3xl">🦅</div>
+   918→        <div className="text-[7px] text-white text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>TALK</div>
+   919→      </button>
+   920→
+   921→      {/* Flags */}
+   922→      <div className="absolute text-xl" style={{ left: '48%', top: '32%' }}>🚩</div>
+   923→    </div>
+   924→  );
+   925→}
+   926→
+   927→// ==================== GIFT CAVE ====================
+   928→function GiftCaveScene({ gifts, onGiftClick, onStartDialogue }: {
+   929→  gifts: Gift[];
+   930→  onGiftClick: (gift: Gift) => void;
+   931→  onStartDialogue: (d: DialogueData) => void;
+   932→}) {
+   933→  return (
+   934→    <div className="absolute inset-0 bg-gradient-to-b from-gray-900 via-gray-800 to-gray-950">
+   935→      <Particles type="sparkles" count={6} />
+   936→
+   937→      {/* Title */}
+   938→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+   939→        <div className="pixel-border bg-gray-950/90 px-3 py-2">
+   940→          <span className="text-purple-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>GIFT CAVE</span>
+   941→        </div>
+   942→      </div>
+   943→
+   944→      {/* Cave visual */}
+   945→      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-3/4 h-1/2 bg-gray-950 rounded-t-full pixel-border">
+   946→        <div className="absolute top-0 left-1/4 text-2xl">🔻</div>
+   947→        <div className="absolute top-0 left-2/3 text-xl">🔻</div>
+   948→        <div className="absolute top-0 left-1/2 text-3xl">🔻</div>
+   949→      </div>
+   950→
+   951→      {/* Gift Chests */}
+   952→      {gifts.map((gift, i) => (
+   953→        <button
+   954→          key={gift.id}
+   955→          className={`absolute z-20 transition-all hover:scale-110 ${gift.opened ? '' : 'animate-bounce'}`}
+   956→          style={{
+   957→            left: `${20 + i * 28}%`,
+   958→            top: '55%',
+   959→            transform: 'translate(-50%, -50%)'
+   960→          }}
+   961→          onClick={() => onGiftClick(gift)}
+   962→        >
+   963→          <div className="text-5xl">{gift.opened ? gift.emoji : '🎁'}</div>
+   964→          <div className="text-[8px] text-white text-center mt-1" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+   965→            {gift.opened ? gift.name : '???'}
+   966→          </div>
+   967→        </button>
+   968→      ))}
+   969→
+   970→      {/* Bat NPC */}
+   971→      <button
+   972→        className="absolute z-20 hover:scale-105 transition-transform animate-float"
+   973→        style={{ left: '50%', top: '20%' }}
+   974→        onClick={() => onStartDialogue({
+   975→          speaker: 'Cave Bat',
+   976→          lines: [
+   977→            'Squeak squeak!',
+   978→            'You found the secret gift cave!',
+   979→            'Three special gifts await the birthday hero!',
+   980→            'Open each chest carefully... surprises inside!',
+   981→            'Solradhuku onnum illa waste dhan... just kidding!'
+   982→          ],
+   983→          currentLine: 0,
+   984→          portrait: '🦇'
+   985→        })}
+   986→      >
+   987→        <div className="text-3xl">🦇</div>
+   988→        <div className="text-[7px] text-gray-300 text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>TALK</div>
+   989→      </button>
+   990→
+   991→      {/* Crystals */}
+   992→      <div className="absolute text-lg animate-pulse" style={{ left: '10%', top: '45%' }}>💎</div>
+   993→      <div className="absolute text-lg animate-pulse" style={{ left: '90%', top: '50%', animationDelay: '0.5s' }}>💎</div>
+   994→      <div className="absolute text-sm animate-pulse" style={{ left: '15%', top: '65%', animationDelay: '1s' }}>💎</div>
+   995→
+   996→      {/* Torchlight glow */}
+   997→      <div className="absolute inset-0 pointer-events-none" style={{ background: 'radial-gradient(circle at 50% 50%, rgba(139,92,42,0.15), transparent 60%)' }} />
+   998→    </div>
+   999→  );
+  1000→}
+  1001→
+  1002→// ==================== CASTLE LOCKED ====================
+  1003→function CastleLocked({ completedQuests, totalQuests, onEnter }: { completedQuests: number; totalQuests: number; onEnter: () => void }) {
+  1004→  const canUnlock = completedQuests >= totalQuests - 1;
+  1005→
+  1006→  return (
+  1007→    <div className="absolute inset-0 bg-gradient-to-b from-purple-900 via-indigo-900 to-gray-900">
+  1008→      <Particles type="sparkles" count={12} />
+  1009→
+  1010→      {/* Title */}
+  1011→      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
+  1012→        <div className="pixel-border bg-gray-950/90 px-3 py-2">
+  1013→          <span className="text-purple-400 text-[10px]" style={{ fontFamily: "'Press Start 2P', monospace" }}>CELEBRATION CASTLE</span>
+  1014→        </div>
+  1015→      </div>
+  1016→
+  1017→      {/* Castle */}
+  1018→      <div className="absolute bottom-8 left-1/2 -translate-x-1/2 text-center z-20">
+  1019→        <div className="text-8xl mb-2">{canUnlock ? '🏰' : '🏰'}</div>
+  1020→        {!canUnlock && <div className="text-3xl -mt-16 ml-4">🔒</div>}
+  1021→      </div>
+  1022→
+  1023→      {/* Message */}
+  1024→      <div className="absolute top-28 left-1/2 -translate-x-1/2 z-20 text-center max-w-xs px-4">
+  1025→        {canUnlock ? (
+  1026→          <div className="pixel-border bg-yellow-900/80 p-4 animate-glow">
+  1027→            <p className="text-yellow-400 text-sm" style={{ fontFamily: "'Press Start 2P', monospace" }}>CASTLE UNLOCKED!</p>
+  1028→            <p className="text-white text-[10px] mt-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>All quests complete!</p>
+  1029→            <button onClick={onEnter} className="mt-3 pixel-border bg-yellow-600 px-4 py-2 text-[10px] text-white hover:bg-yellow-500 animate-pulse" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1030→              ENTER CASTLE
+  1031→            </button>
+  1032→          </div>
+  1033→        ) : (
+  1034→          <div className="pixel-border bg-gray-900/80 p-4">
+  1035→            <p className="text-red-400 text-sm" style={{ fontFamily: "'Press Start 2P', monospace" }}>CASTLE LOCKED</p>
+  1036→            <p className="text-gray-300 text-[8px] mt-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1037→              Complete {totalQuests - 1 - completedQuests} more quest{(totalQuests - 1 - completedQuests) !== 1 ? 's' : ''} to unlock!
+  1038→            </p>
+  1039→            <p className="text-yellow-400 text-[8px] mt-1" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1040→              Progress: {completedQuests}/{totalQuests - 1}
+  1041→            </p>
+  1042→          </div>
+  1043→        )}
+  1044→      </div>
+  1045→
+  1046→      {/* Guard */}
+  1047→      <div className="absolute z-20" style={{ left: '30%', top: '50%' }}>
+  1048→        <div className="text-4xl animate-idle">💂</div>
+  1049→        <div className="text-[7px] text-gray-300 text-center" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1050→          {canUnlock ? 'ENTER!' : 'STOP!'}
+  1051→        </div>
+  1052→      </div>
+  1053→    </div>
+  1054→  );
+  1055→}
+  1056→
+  1057→// ==================== CELEBRATION SCENE ====================
+  1058→function CelebrationScene({ onCreditsRoll }: { onCreditsRoll: () => void }) {
+  1059→  const [phase, setPhase] = useState(0);
+  1060→
+  1061→  useEffect(() => {
+  1062→    audio.setMuted(false);
+  1063→    audio.celebrationMusic();
+  1064→    const timers = [
+  1065→      setTimeout(() => setPhase(1), 1000),
+  1066→      setTimeout(() => setPhase(2), 2500),
+  1067→      setTimeout(() => setPhase(3), 4500),
+  1068→      setTimeout(() => setPhase(4), 7000),
+  1069→    ];
+  1070→    return () => timers.forEach(clearTimeout);
+  1071→  }, []);
+  1072→
+  1073→  return (
+  1074→    <div className="absolute inset-0 bg-gradient-to-b from-indigo-950 via-purple-900 to-black overflow-hidden">
+  1075→      <Particles type="confetti" count={40} />
+  1076→      <Particles type="hearts" count={15} />
+  1077→
+  1078→      {/* Fireworks */}
+  1079→      {[...Array(8)].map((_, i) => (
+  1080→        <div
+  1081→          key={i}
+  1082→          className="absolute animate-firework text-2xl"
+  1083→          style={{
+  1084→            left: `${10 + Math.random() * 80}%`,
+  1085→            top: `${5 + Math.random() * 30}%`,
+  1086→            animationDelay: `${i * 0.8}s`,
+  1087→          }}
+  1088→        >
+  1089→          🎆
+  1090→        </div>
+  1091→      ))}
+  1092→
+  1093→      {phase >= 2 && (
+  1094→        <div className="absolute bottom-0 left-1/2 -translate-x-1/2 text-center animate-riseUp z-20">
+  1095→          <div className="text-8xl mb-2">🎂</div>
+  1096→          <div className="text-4xl">🕯️🕯️🕯️</div>
+  1097→        </div>
+  1098→      )}
+  1099→
+  1100→      {phase >= 3 && (
+  1101→        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center z-30 animate-popIn px-4">
+  1102→          <h1 className="text-yellow-400 text-xl sm:text-3xl mb-2 animate-glow" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1103→            HAPPY BIRTHDAY
+  1104→          </h1>
+  1105→          <h2 className="text-orange-400 text-lg sm:text-2xl animate-glow" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1106→            ABDUL RASHEED!
+  1107→          </h2>
+  1108→          <p className="text-white text-[10px] sm:text-xs mt-4" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1109→            May your next level be your best one yet.
+  1110→          </p>
+  1111→        </div>
+  1112→      )}
+  1113→
+  1114→      {phase >= 4 && (
+  1115→        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 text-center z-30 animate-fadeIn max-w-xs px-4">
+  1116→          <div className="pixel-border bg-black/80 p-4">
+  1117→            <p className="text-yellow-400 text-[8px] mb-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1118→              Keep smashing those sixes!
+  1119→            </p>
+  1120→            <p className="text-blue-400 text-[8px] mb-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1121→              Never stop yapping - it is your superpower!
+  1122→            </p>
+  1123→            <p className="text-orange-400 text-[8px] mb-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1124→              Malli Poo hits different on your birthday!
+  1125→            </p>
+  1126→            <p className="text-red-400 text-[8px] mb-2" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1127→              Extraordinary athlete, extraordinary person!
+  1128→            </p>
+  1129→            <p className="text-white text-[10px] mt-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1130→              From your friends who love you!
+  1131→            </p>
+  1132→          </div>
+  1133→          <button
+  1134→            onClick={onCreditsRoll}
+  1135→            className="mt-4 pixel-border bg-gray-800 px-4 py-2 text-[10px] text-white hover:bg-gray-700"
+  1136→            style={{ fontFamily: "'Press Start 2P', monospace" }}
+  1137→          >
+  1138→            VIEW CREDITS
+  1139→          </button>
+  1140→        </div>
+  1141→      )}
+  1142→    </div>
+  1143→  );
+  1144→}
+  1145→
+  1146→// ==================== CREDITS ====================
+  1147→function CreditsScene() {
+  1148→  const credits = [
+  1149→    'HAPPY BIRTHDAY ERUMA',
+  1150→    '',
+  1151→    'Starring',
+  1152→    'ABDUL RASHEED',
+  1153→    'as The Birthday Hero',
+  1154→    '',
+  1155→    '----------------------------',
+  1156→    '',
+  1157→    'Village Elder ....... 👴',
+  1158→    'Forest Wizard ....... 🧙',
+  1159→    'Village Cat ......... 🐱',
+  1160→    'Mountain Eagle ...... 🦅',
+  1161→    'Cave Bat ............ 🦇',
+  1162→    'Grandpa ............. 👴',
+  1163→    '',
+  1164→    '----------------------------',
+  1165→    '',
+  1166→    'Special Abilities',
+  1167→    'Cricket Legend',
+  1168→    'Professional Yapper',
+  1169→    'Extraordinary Athlete',
+  1170→    'Malli Poo Enthusiast',
+  1171→    '',
+  1172→    '----------------------------',
+  1173→    '',
+  1174→    'Favorite Colors',
+  1175→    'Black / Blue / Orange',
+  1176→    'Red / White',
+  1177→    '',
+  1178→    '----------------------------',
+  1179→    '',
+  1180→    'Gifts Delivered',
+  1181→    'The Ultimate Gift (Me!)',
+  1182→    'Something You Want',
+  1183→    'Avolo Dhan!',
+  1184→    '',
+  1185→    '----------------------------',
+  1186→    '',
+  1187→    'Thank you for playing!',
+  1188→    '',
+  1189→    'Happy Birthday!',
+  1190→    '',
+  1191→    'THE END',
+  1192→    '',
+  1193→    '2026 HAPPY BIRTHDAY ERUMA',
+  1194→  ];
+  1195→
+  1196→  return (
+  1197→    <div className="absolute inset-0 bg-black overflow-hidden">
+  1198→      <div className="animate-creditsScroll">
+  1199→        {credits.map((line, i) => (
+  1200→          <div
+  1201→            key={i}
+  1202→            className={`text-center py-1 ${
+  1203→              line.includes('ABDUL') ? 'text-yellow-400 text-lg' :
+  1204→              line.includes('----') ? 'text-gray-700 text-[6px]' :
+  1205→              line.includes('HAPPY BIRTHDAY ERUMA') ? 'text-orange-400 text-xl' :
+  1206→              line.includes('THE END') ? 'text-yellow-400 text-lg' :
+  1207→              line.includes('Starring') || line.includes('Special') || line.includes('Favorite') || line.includes('Gifts') ? 'text-yellow-400 text-sm' :
+  1208→              'text-gray-300 text-xs'
+  1209→            }`}
+  1210→            style={{ fontFamily: "'Press Start 2P', monospace" }}
+  1211→          >
+  1212→            {line || '\u00A0'}
+  1213→          </div>
+  1214→        ))}
+  1215→      </div>
+  1216→    </div>
+  1217→  );
+  1218→}
+  1219→
+  1220→// ==================== FRIEND MESSAGE VIEWER ====================
+  1221→function FriendMessage({ house, onClose }: { house: FriendHouse; onClose: () => void }) {
+  1222→  return (
+  1223→    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80" onClick={onClose}>
+  1224→      <div className="pixel-border bg-gray-900 p-5 max-w-sm w-full mx-4 animate-popIn" onClick={e => e.stopPropagation()}>
+  1225→        <h3 className="text-orange-400 text-sm text-center mb-3" style={{ fontFamily: "'Press Start 2P', monospace" }}>{house.name}</h3>
+  1226→        <div className="pixel-border bg-gray-800 p-3 mb-3">
+  1227→          <p className="text-white text-[10px] leading-relaxed" style={{ fontFamily: "'Press Start 2P', monospace" }}>{house.message}</p>
+  1228→        </div>
+  1229→        <div className="text-center">
+  1230→          <button onClick={onClose} className="pixel-border bg-gray-800 px-4 py-2 text-[10px] text-white hover:bg-gray-700" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1231→            [ THANKS! ]
+  1232→          </button>
+  1233→        </div>
+  1234→      </div>
+  1235→    </div>
+  1236→  );
+  1237→}
+  1238→
+  1239→// ==================== MAIN GAME ====================
+  1240→export default function PixelRPG() {
+  1241→  // Load saved state using lazy initializer
+  1242→  const [gameState, setGameState] = useState<GameState>(() => {
+  1243→    try {
+  1244→      if (typeof window !== 'undefined') {
+  1245→        const saved = localStorage.getItem('birthdayRPGState');
+  1246→        if (saved) {
+  1247→          const parsed = JSON.parse(saved);
+  1248→          if (parsed.currentLocation !== 'intro') {
+  1249→            return parsed;
+  1250→          }
+  1251→        }
+  1252→      }
+  1253→    } catch (e) { /* no saved state */ }
+  1254→    return {
+  1255→      currentLocation: 'intro',
+  1256→      quests: INITIAL_QUESTS,
+  1257→      xp: 0,
+  1258→      coins: 0,
+  1259→      stars: 0,
+  1260→      visitedLocations: [],
+  1261→      unlockedPhotos: [],
+  1262→      openedGifts: [],
+  1263→      dialogueActive: false,
+  1264→      currentDialogue: null,
+  1265→      castleUnlocked: false,
+  1266→      celebrationComplete: false,
+  1267→      muted: true,
+  1268→    };
+  1269→  });
+  1270→
+  1271→  const [memoryTrees, setMemoryTrees] = useState<MemoryTree[]>(MEMORY_TREES);
+  1272→  const [friendHouses, setFriendHouses] = useState<FriendHouse[]>(FRIEND_HOUSES);
+  1273→  const [gifts, setGifts] = useState<Gift[]>(GIFTS);
+  1274→  const [showQuestLog, setShowQuestLog] = useState(false);
+  1275→  const [showMap, setShowMap] = useState(false);
+  1276→  const [viewingPhoto, setViewingPhoto] = useState<number | null>(null);
+  1277→  const [viewingPhotoMsg, setViewingPhotoMsg] = useState('');
+  1278→  const [viewingGift, setViewingGift] = useState<Gift | null>(null);
+  1279→  const [viewingFriend, setViewingFriend] = useState<FriendHouse | null>(null);
+  1280→  const [showCredits, setShowCredits] = useState(false);
+  1281→  const [playerPos, setPlayerPos] = useState({ x: 50, y: 80 });
+  1282→
+  1283→  // Save state
+  1284→  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  1285→
+  1286→  useEffect(() => {
+  1287→    if (gameState.currentLocation !== 'intro') {
+  1288→      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+  1289→      saveTimerRef.current = setTimeout(() => {
+  1290→        try {
+  1291→          localStorage.setItem('birthdayRPGState', JSON.stringify(gameState));
+  1292→        } catch (e) { /* save failed */ }
+  1293→      }, 500);
+  1294→    }
+  1295→    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
+  1296→  }, [gameState]);
+  1297→
+  1298→  // Keyboard controls
+  1299→  useEffect(() => {
+  1300→    const handleKey = (e: KeyboardEvent) => {
+  1301→      if (gameState.dialogueActive) return;
+  1302→      const step = 3;
+  1303→      switch (e.key) {
+  1304→        case 'ArrowUp': case 'w': case 'W':
+  1305→          setPlayerPos(p => ({ ...p, y: Math.max(20, p.y - step) }));
+  1306→          audio.stepSound();
+  1307→          break;
+  1308→        case 'ArrowDown': case 's': case 'S':
+  1309→          setPlayerPos(p => ({ ...p, y: Math.min(85, p.y + step) }));
+  1310→          audio.stepSound();
+  1311→          break;
+  1312→        case 'ArrowLeft': case 'a': case 'A':
+  1313→          setPlayerPos(p => ({ ...p, x: Math.max(5, p.x - step) }));
+  1314→          audio.stepSound();
+  1315→          break;
+  1316→        case 'ArrowRight': case 'd': case 'D':
+  1317→          setPlayerPos(p => ({ ...p, x: Math.min(95, p.x + step) }));
+  1318→          audio.stepSound();
+  1319→          break;
+  1320→        case 'm': case 'M':
+  1321→          setShowMap(prev => !prev);
+  1322→          break;
+  1323→        case 'q': case 'Q':
+  1324→          setShowQuestLog(prev => !prev);
+  1325→          break;
+  1326→      }
+  1327→    };
+  1328→    window.addEventListener('keydown', handleKey);
+  1329→    return () => window.removeEventListener('keydown', handleKey);
+  1330→  }, [gameState.dialogueActive]);
+  1331→
+  1332→  const completeQuest = useCallback((questId: string) => {
+  1333→    setGameState(prev => {
+  1334→      const newQuests = prev.quests.map(q =>
+  1335→        q.id === questId && !q.completed ? { ...q, completed: true } : q
+  1336→      );
+  1337→      const quest = prev.quests.find(q => q.id === questId);
+  1338→      const xpGain = quest && !quest.completed ? quest.xp : 0;
+  1339→      const coinsGain = quest && !quest.completed ? 25 : 0;
+  1340→      const starsGain = quest && !quest.completed ? 1 : 0;
+  1341→
+  1342→      if (xpGain > 0) audio.questComplete();
+  1343→
+  1344→      const allOtherComplete = newQuests.filter(q => q.id !== 'reach_castle').every(q => q.completed);
+  1345→      const castleUnlocked = prev.castleUnlocked || allOtherComplete;
+  1346→
+  1347→      return {
+  1348→        ...prev,
+  1349→        quests: newQuests,
+  1350→        xp: prev.xp + xpGain,
+  1351→        coins: prev.coins + coinsGain,
+  1352→        stars: prev.stars + starsGain,
+  1353→        castleUnlocked,
+  1354→      };
+  1355→    });
+  1356→  }, []);
+  1357→
+  1358→  const startDialogue = useCallback((dialogue: DialogueData) => {
+  1359→    audio.dialogueSound();
+  1360→    setGameState(prev => ({
+  1361→      ...prev,
+  1362→      dialogueActive: true,
+  1363→      currentDialogue: dialogue,
+  1364→    }));
+  1365→  }, []);
+  1366→
+  1367→  const advanceDialogue = useCallback(() => {
+  1368→    audio.dialogueSound();
+  1369→    setGameState(prev => {
+  1370→      if (!prev.currentDialogue) return prev;
+  1371→      return {
+  1372→        ...prev,
+  1373→        currentDialogue: {
+  1374→          ...prev.currentDialogue,
+  1375→          currentLine: prev.currentDialogue.currentLine + 1,
+  1376→        },
+  1377→      };
+  1378→    });
+  1379→  }, []);
+  1380→
+  1381→  const closeDialogue = useCallback(() => {
+  1382→    setGameState(prev => ({
+  1383→      ...prev,
+  1384→      dialogueActive: false,
+  1385→      currentDialogue: null,
+  1386→    }));
+  1387→  }, []);
+  1388→
+  1389→  const handleStart = useCallback(() => {
+  1390→    audio.setMuted(false);
+  1391→    audio.coinSound();
+  1392→    setGameState(prev => ({ ...prev, currentLocation: 'village', muted: false }));
+  1393→    completeQuest('explore_village');
+  1394→  }, [completeQuest]);
+  1395→
+  1396→  const handleTreeClick = useCallback((tree: MemoryTree) => {
+  1397→    if (!tree.revealed) {
+  1398→      audio.chestSound();
+  1399→      setMemoryTrees(prev => {
+  1400→        const newTrees = prev.map(t => t.id === tree.id ? { ...t, revealed: true } : t);
+  1401→        // Check forest quest completion
+  1402→        if (newTrees.filter(t => t.revealed).length >= 3) {
+  1403→          completeQuest('explore_forest');
+  1404→        }
+  1405→        return newTrees;
+  1406→      });
+  1407→      setGameState(prev => ({
+  1408→        ...prev,
+  1409→        unlockedPhotos: [...prev.unlockedPhotos, tree.photo],
+  1410→        coins: prev.coins + 10,
+  1411→        stars: prev.stars + 1,
+  1412→      }));
+  1413→    }
+  1414→    setViewingPhoto(tree.photo);
+  1415→    setViewingPhotoMsg(tree.message);
+  1416→  }, [completeQuest]);
+  1417→
+  1418→  const handleHouseClick = useCallback((house: FriendHouse) => {
+  1419→    if (!house.visited) {
+  1420→      audio.coinSound();
+  1421→      setFriendHouses(prev => {
+  1422→        const newHouses = prev.map(h => h.id === house.id ? { ...h, visited: true } : h);
+  1423→        // Check town quest completion
+  1424→        if (newHouses.filter(h => h.visited).length >= 3) {
+  1425→          completeQuest('visit_town');
+  1426→        }
+  1427→        return newHouses;
+  1428→      });
+  1429→      setGameState(prev => ({
+  1430→        ...prev,
+  1431→        coins: prev.coins + 5,
+  1432→        stars: prev.stars + 1,
+  1433→      }));
+  1434→    }
+  1435→    setViewingFriend(house);
+  1436→  }, [completeQuest]);
+  1437→
+  1438→  const handleGiftClick = useCallback((gift: Gift) => {
+  1439→    setViewingGift(gift);
+  1440→  }, []);
+  1441→
+  1442→  const handleGiftOpen = useCallback(() => {
+  1443→    if (viewingGift && !viewingGift.opened) {
+  1444→      audio.chestSound();
+  1445→      setGifts(prev => {
+  1446→        const newGifts = prev.map(g => g.id === viewingGift.id ? { ...g, opened: true } : g);
+  1447→        // Check cave quest completion
+  1448→        if (newGifts.filter(g => g.opened).length >= 2) {
+  1449→          completeQuest('open_gifts');
+  1450→        }
+  1451→        return newGifts;
+  1452→      });
+  1453→      setGameState(prev => ({
+  1454→        ...prev,
+  1455→        openedGifts: prev.openedGifts.includes(viewingGift.id) ? prev.openedGifts : [...prev.openedGifts, viewingGift.id],
+  1456→        coins: prev.coins + 50,
+  1457→        stars: prev.stars + 2,
+  1458→      }));
+  1459→      setViewingGift({ ...viewingGift, opened: true });
+  1460→    }
+  1461→  }, [viewingGift, completeQuest]);
+  1462→
+  1463→  // Mark village and mountain as complete when visited (via travel handler)
+  1464→  const handleTravelWithQuests = useCallback((location: LocationId) => {
+  1465→    audio.stepSound();
+  1466→    setGameState(prev => {
+  1467→      const newVisited = prev.visitedLocations.includes(location)
+  1468→        ? prev.visitedLocations
+  1469→        : [...prev.visitedLocations, location];
+  1470→      let newState = { ...prev, currentLocation: location, visitedLocations: newVisited };
+  1471→
+  1472→      // Complete location-specific quests
+  1473→      if (location === 'village' && !prev.quests.find(q => q.id === 'explore_village')?.completed) {
+  1474→        const newQuests = newState.quests.map(q => q.id === 'explore_village' ? { ...q, completed: true } : q);
+  1475→        const xpGain = 50;
+  1476→        audio.questComplete();
+  1477→        newState = { ...newState, quests: newQuests, xp: newState.xp + xpGain, coins: newState.coins + 25, stars: newState.stars + 1 };
+  1478→      }
+  1479→      if (location === 'mountain' && !prev.quests.find(q => q.id === 'climb_mountain')?.completed) {
+  1480→        const newQuests = newState.quests.map(q => q.id === 'climb_mountain' ? { ...q, completed: true } : q);
+  1481→        const xpGain = 150;
+  1482→        audio.questComplete();
+  1483→        newState = { ...newState, quests: newQuests, xp: newState.xp + xpGain, coins: newState.coins + 25, stars: newState.stars + 1 };
+  1484→      }
+  1485→
+  1486→      return newState;
+  1487→    });
+  1488→    setShowMap(false);
+  1489→    setPlayerPos({ x: 50, y: 80 });
+  1490→  }, []);
+  1491→
+  1492→  const handleMuteToggle = useCallback(() => {
+  1493→    setGameState(prev => {
+  1494→      const newMuted = !prev.muted;
+  1495→      audio.setMuted(newMuted);
+  1496→      return { ...prev, muted: newMuted };
+  1497→    });
+  1498→  }, []);
+  1499→
+  1500→  const handleJoystick = useCallback((dir: string) => {
+  1501→    const step = 5;
+  1502→    switch (dir) {
+  1503→      case 'up': setPlayerPos(p => ({ ...p, y: Math.max(20, p.y - step) })); break;
+  1504→      case 'down': setPlayerPos(p => ({ ...p, y: Math.min(85, p.y + step) })); break;
+  1505→      case 'left': setPlayerPos(p => ({ ...p, x: Math.max(5, p.x - step) })); break;
+  1506→      case 'right': setPlayerPos(p => ({ ...p, x: Math.min(95, p.x + step) })); break;
+  1507→    }
+  1508→    audio.stepSound();
+  1509→  }, []);
+  1510→
+  1511→  const handleEnterCastle = useCallback(() => {
+  1512→    if (gameState.castleUnlocked) {
+  1513→      completeQuest('reach_castle');
+  1514→      setGameState(prev => ({
+  1515→        ...prev,
+  1516→        currentLocation: 'celebration',
+  1517→        celebrationComplete: true,
+  1518→      }));
+  1519→    }
+  1520→  }, [gameState.castleUnlocked, completeQuest]);
+  1521→
+  1522→  const renderLocation = () => {
+  1523→    switch (gameState.currentLocation) {
+  1524→      case 'intro':
+  1525→        return <IntroScreen onStart={handleStart} />;
+  1526→      case 'village':
+  1527→        return <BirthdayVillage onStartDialogue={startDialogue} onExplore={() => setShowMap(true)} />;
+  1528→      case 'forest':
+  1529→        return <MemoryForest trees={memoryTrees} onTreeClick={handleTreeClick} onStartDialogue={startDialogue} />;
+  1530→      case 'town':
+  1531→        return <FriendshipTown houses={friendHouses} onHouseClick={handleHouseClick} onStartDialogue={startDialogue} />;
+  1532→      case 'mountain':
+  1533→        return <AchievementMountain onStartDialogue={startDialogue} />;
+  1534→      case 'cave':
+  1535→        return <GiftCaveScene gifts={gifts} onGiftClick={handleGiftClick} onStartDialogue={startDialogue} />;
+  1536→      case 'castle':
+  1537→        return <CastleLocked
+  1538→          completedQuests={gameState.quests.filter(q => q.id !== 'reach_castle' && q.completed).length}
+  1539→          totalQuests={gameState.quests.length}
+  1540→          onEnter={handleEnterCastle}
+  1541→        />;
+  1542→      case 'celebration':
+  1543→        return <CelebrationScene onCreditsRoll={() => setShowCredits(true)} />;
+  1544→      default:
+  1545→        return <IntroScreen onStart={handleStart} />;
+  1546→    }
+  1547→  };
+  1548→
+  1549→  const showPlayer = gameState.currentLocation !== 'intro' && gameState.currentLocation !== 'celebration' && !showCredits;
+  1550→
+  1551→  return (
+  1552→    <div className="relative w-full h-screen overflow-hidden select-none" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1553→      {/* Scanlines */}
+  1554→      <div className="scanlines absolute inset-0 z-[60] pointer-events-none" />
+  1555→
+  1556→      {renderLocation()}
+  1557→
+  1558→      {/* Player */}
+  1559→      {showPlayer && (
+  1560→        <div
+  1561→          className="absolute z-30 transition-all duration-150"
+  1562→          style={{
+  1563→            left: `${playerPos.x}%`,
+  1564→            top: `${playerPos.y}%`,
+  1565→            transform: 'translate(-50%, -50%)',
+  1566→          }}
+  1567→        >
+  1568→          <div className="text-3xl animate-idle">🧙</div>
+  1569→          <div className="text-[6px] text-white text-center whitespace-nowrap" style={{ fontFamily: "'Press Start 2P', monospace" }}>
+  1570→            Abdul R.
+  1571→          </div>
+  1572→        </div>
+  1573→      )}
+  1574→
+  1575→      {/* HUD */}
+  1576→      {gameState.currentLocation !== 'intro' && !showCredits && (
+  1577→        <HUD
+  1578→          state={gameState}
+  1579→          onQuestLog={() => setShowQuestLog(true)}
+  1580→          onMuteToggle={handleMuteToggle}
+  1581→          onMapOpen={() => setShowMap(true)}
+  1582→        />
+  1583→      )}
+  1584→
+  1585→      {/* Joystick */}
+  1586→      {showPlayer && <VirtualJoystick onDirection={handleJoystick} />}
+  1587→
+  1588→      {/* Mobile travel button */}
+  1589→      {showPlayer && (
+  1590→        <div className="absolute bottom-6 right-4 z-40 md:hidden">
+  1591→          <button
+  1592→            onClick={() => setShowMap(true)}
+  1593→            className="pixel-border bg-gray-900/80 p-2 text-[10px] text-white"
+  1594→          >
+  1595→            MAP
+  1596→          </button>
+  1597→        </div>
+  1598→      )}
+  1599→
+  1600→      {/* Dialogues */}
+  1601→      {gameState.dialogueActive && gameState.currentDialogue && (
+  1602→        <DialogueBox dialogue={gameState.currentDialogue} onAdvance={advanceDialogue} onClose={closeDialogue} />
+  1603→      )}
+  1604→
+  1605→      {/* Quest Log */}
+  1606→      {showQuestLog && (
+  1607→        <QuestLog quests={gameState.quests} xp={gameState.xp} coins={gameState.coins} stars={gameState.stars} onClose={() => setShowQuestLog(false)} />
+  1608→      )}
+  1609→
+  1610→      {/* World Map */}
+  1611→      {showMap && (
+  1612→        <WorldMap currentLocation={gameState.currentLocation} castleUnlocked={gameState.castleUnlocked} onTravel={handleTravelWithQuests} onClose={() => setShowMap(false)} />
+  1613→      )}
+  1614→
+  1615→      {/* Photo Viewer */}
+  1616→      {viewingPhoto !== null && (
+  1617→        <PhotoViewer photoIndex={viewingPhoto} message={viewingPhotoMsg} onClose={() => { setViewingPhoto(null); setViewingPhotoMsg(''); }} />
+  1618→      )}
+  1619→
+  1620→      {/* Gift Viewer */}
+  1621→      {viewingGift && (
+  1622→        <GiftChestViewer gift={viewingGift} onOpen={handleGiftOpen} onClose={() => setViewingGift(null)} />
+  1623→      )}
+  1624→
+  1625→      {/* Friend Message */}
+  1626→      {viewingFriend && (
+  1627→        <FriendMessage house={viewingFriend} onClose={() => setViewingFriend(null)} />
+  1628→      )}
+  1629→
+  1630→      {/* Credits */}
+  1631→      {showCredits && <CreditsScene />}
+  1632→    </div>
+  1633→  );
+  1634→}
+  1635→
