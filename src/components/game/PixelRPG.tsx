@@ -1245,23 +1245,33 @@ function FriendMessage({ house, onClose }: { house: FriendHouse; onClose: () => 
 
 // ==================== MAIN GAME ====================
 export default function PixelRPG() {
-  // Initialize state (no localStorage in initial render to avoid hydration mismatch)
-  const [gameState, setGameState] = useState<GameState>({
-    currentLocation: 'intro',
-    quests: INITIAL_QUESTS,
-    xp: 0,
-    coins: 0,
-    stars: 0,
-    visitedLocations: [],
-    unlockedPhotos: [],
-    openedGifts: [],
-    dialogueActive: false,
-    currentDialogue: null,
-    castleUnlocked: false,
-    celebrationComplete: false,
-    muted: true,
+  // With ssr: false, this only runs on client — safe to use localStorage in lazy init
+  const [gameState, setGameState] = useState<GameState>(() => {
+    try {
+      const saved = localStorage.getItem('birthdayRPGState');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.currentLocation !== 'intro') {
+          return parsed;
+        }
+      }
+    } catch (e) { /* no saved state */ }
+    return {
+      currentLocation: 'intro',
+      quests: INITIAL_QUESTS,
+      xp: 0,
+      coins: 0,
+      stars: 0,
+      visitedLocations: [],
+      unlockedPhotos: [],
+      openedGifts: [],
+      dialogueActive: false,
+      currentDialogue: null,
+      castleUnlocked: false,
+      celebrationComplete: false,
+      muted: true,
+    };
   });
-  const [mounted, setMounted] = useState(false);
 
   const [memoryTrees, setMemoryTrees] = useState<MemoryTree[]>(MEMORY_TREES);
   const [friendHouses, setFriendHouses] = useState<FriendHouse[]>(FRIEND_HOUSES);
@@ -1274,20 +1284,6 @@ export default function PixelRPG() {
   const [viewingFriend, setViewingFriend] = useState<FriendHouse | null>(null);
   const [showCredits, setShowCredits] = useState(false);
   const [playerPos, setPlayerPos] = useState({ x: 50, y: 80 });
-
-  // Load saved state on mount (after hydration to avoid mismatch)
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('birthdayRPGState');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.currentLocation !== 'intro') {
-          // eslint-disable-next-line react-hooks/set-state-in-effect
-          setGameState(parsed);
-        }
-      }
-    } catch (e) { /* no saved state */ }
-  }, []);
 
   // Save state
   const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
